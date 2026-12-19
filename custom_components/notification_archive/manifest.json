@@ -1,0 +1,12 @@
+{
+  "domain": "notification_archive",
+  "name": "Notification Archive",
+  "version": "1.0.1",
+  "documentation": "local",
+  "codeowners": [],
+  "dependencies": [
+    "persistent_notification"
+  ],
+  "requirements": [],
+  "iot_class": "local_push"
+}

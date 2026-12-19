@@ -1,0 +1,3 @@
+clear:
+  name: 清空通知归档
+  description: 清空归档列表（不影响侧边栏常驻通知）
