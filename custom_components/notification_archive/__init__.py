@@ -1,10 +1,9 @@
 """通知归档：把手机推送同时存成常驻通知，可在「通知中心」查看。
 
 实现契约：
-  - 通过 HA 的 ``call_service`` 事件监听 ``notify.*`` 调用，不替换
-    ``ServiceRegistry.async_call``，不修改调用方传入的 service_data；
-  - 同一逻辑通知在 10 秒内只归档一次（family_notify 会按收件人多次调用
-    notify 服务，这里按 title+message 去重）；
+  - 消费 family_notify 的 ``family_notify_broadcast_completed`` 事件；一次
+    广播只归档一次，不再拦截每个收件人的 ``notify.*`` 服务调用；
+  - 同一逻辑通知在 10 秒内只归档一次（防重复广播/重试，按 title+message 去重）；
   - 保留 sensor.notification_archive 与 notification_archive.clear；
   - 有 kill switch：/config/.notification_archive_off。
 """
@@ -18,7 +17,6 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -28,7 +26,8 @@ KILL_FILE = "/config/.notification_archive_off"
 STORE_KEY = "notification_archive.history"
 STORE_VERSION = 1
 MAX_ITEMS = 60
-# family_notify 对多成员扇出时同一条通知会被多次调用，10 秒内同标题+正文只记一次
+BROADCAST_COMPLETED_EVENT = "family_notify_broadcast_completed"
+# 同一次广播只触发一个事件；保留 10 秒窗口以合并重复广播/重试，按标题+正文去重
 _DEDUPE_WINDOW = 10.0
 _recent: dict[str, float] = {}
 _LOGGER = logging.getLogger(__name__)
@@ -84,18 +83,26 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         _LOGGER.debug("读取归档失败: %s", exc)
 
     @callback
-    def _on_call_service(event: Event) -> None:
-        """只读监听 notify 域；归档异步执行，不阻塞服务调用。"""
+    def _on_broadcast_completed(event: Event) -> None:
+        """Record one completed family_notify broadcast, not every recipient call."""
         if os.path.exists(KILL_FILE):
             return
-        if event.data.get("domain") != "notify":
+        payload = event.data
+        if not isinstance(payload, Mapping):
             return
-        service_data = event.data.get("service_data")
-        if not isinstance(service_data, Mapping):
+        title = str(payload.get("title") or "Home Assistant")
+        raw_data = payload.get("data")
+        inner = raw_data if isinstance(raw_data, Mapping) else {}
+        message = str(payload.get("message") or inner.get("message") or "")
+        if not message:
             return
-        service = str(event.data.get("service") or "")
+        service_data = {
+            "title": title,
+            "message": message,
+            "data": dict(inner),
+        }
         hass.async_create_task(
-            _mirror(hass, service, dict(service_data))
+            _mirror(hass, "family_notify.broadcast", service_data)
         )
 
     @callback
@@ -109,10 +116,10 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
                 _STORE.async_save({"items": [], "count": 0})
             )
 
-    hass.bus.async_listen(EVENT_CALL_SERVICE, _on_call_service)
+    hass.bus.async_listen(BROADCAST_COMPLETED_EVENT, _on_broadcast_completed)
     hass.services.async_register(DOMAIN, "clear", _clear)
     _publish(hass)
-    _LOGGER.info("通知归档已就绪：监听 notify 服务调用并归档")
+    _LOGGER.info("通知归档已就绪：监听 family_notify 广播完成事件并归档")
     return True
 
 

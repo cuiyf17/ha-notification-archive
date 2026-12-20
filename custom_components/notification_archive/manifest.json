@@ -1,7 +1,7 @@
 {
   "domain": "notification_archive",
   "name": "Notification Archive",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "documentation": "local",
   "codeowners": [],
   "dependencies": [
